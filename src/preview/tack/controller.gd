@@ -41,6 +41,8 @@ var bridge_time := 0.0
 var bridge_data := {}
 var bridge_steering := INF
 var record_geometry_trace := false
+var rig_measure_key := []
+var rig_measure_length := 0.0
 # Optional external sailing gate in the same normalized clock. The stationary
 # drill leaves this unset; steering still advances while the crossing waits.
 var clock_limit := NAN
@@ -270,7 +272,7 @@ func update_geometry() -> bool:
 	var started := Time.get_ticks_usec()
 	geometry_valid=false
 	geometry_error=""
-	geometry_profile={"build_ms":0.0,"rig_ms":0.0,"show_ms":0.0,"end_fit_ms":0.0}
+	geometry_profile={"build_ms":0.0,"rig_ms":0.0,"show_ms":0.0,"end_fit_ms":0.0,"rig_evaluations":0,"rig_cache_hits":0}
 	if record_geometry_trace: geometry_profile.iterations=[]
 	var fit_started := Time.get_ticks_usec()
 	var source_fitted: bool=_fit_start_yaw() if source_side==-1 else _fit_end_yaw()
@@ -284,6 +286,9 @@ func update_geometry() -> bool:
 		geometry_error="태킹 끝 리그 연결을 확인해 주세요."
 		return false
 	geometry_profile.end_fit_ms=(Time.get_ticks_usec()-fit_started)/1000.0
+	# Only reuse a finalized rig inside this one scalar-budget solve. The
+	# pose/rig may change next tick;the next solve always starts empty.
+	rig_measure_key.clear()
 	var yaw := _prescribed_yaw()
 	var rig: Node3D=lab.rig_display.rig
 	var sheet_model: RefCounted=lab.review_options.model
@@ -305,23 +310,12 @@ func update_geometry() -> bool:
 		var dynamic: PackedVector3Array=local_result.dynamic_path
 		var remote := JOIN.remote(dynamic,lab.to_local(lab.ratchet.rope_anchor_global()))
 		if remote.size()<2: geometry_error="태킹 데크 줄 연결을 확인해 주세요."; break
-		rig.tiller_angle=actor.rudder_angle()
-		rig.cockpit_lead=remote
 		var rig_started := Time.get_ticks_usec()
-		rig.set_angles(yaw,rig.minimum_pitch,false)
-		if not rig.geometry_valid:
-			geometry_profile.pin_failure_reason=rig.pin_result.get("reason","")
-			# A sparse seek can invalidate the previous nonlinear seed.
-			# Recompute the same geometry,with all original pin tolerances.
-			rig.pin_geometry.seed=Vector2.ZERO
-			rig.set_angles(yaw,rig.minimum_pitch,false)
-		var supported := ROD_CONTACT.route(rig.route,actor.joint_boat(),result.axis,actor.extension_span)
-		rig.route=supported.path
-		geometry_profile.rod_unresolved=supported.unresolved
+		var rig_measured: bool=_measure_rig(remote,yaw)
 		geometry_profile.rig_ms+=(Time.get_ticks_usec()-rig_started)/1000.0
-		if not rig.geometry_valid: geometry_error="태킹 중 리그 연결부를 확인해 주세요."; break
-		var cropped := ARC.length_of(dynamic)-ARC.length_of(remote)
-		display_total=rig.length_metres()+ARC.length_of(rig.local_fixed_end)+ARC.length_of(local_result.path)-cropped+ARC.length_of(local_result.end_path)
+		if not rig_measured: geometry_error="태킹 중 리그 연결부를 확인해 주세요."; break
+		var cropped: float=local_result.dynamic_length_m-ARC.length_of(remote)
+		display_total=rig_measure_length+local_result.path_length_m-cropped+local_result.end_length_m
 		var error: float=display_total-ledger.total_metres
 		if record_geometry_trace: geometry_profile.iterations.append({"budget":sheet_model.display_budget,"total":display_total,"error":error,"held":local_result.held_metres,"suspended":local_result.suspended_metres,"grounded":local_result.grounded,"path_length":ARC.length_of(local_result.path),"end_length":ARC.length_of(local_result.end_path),"rig_length":rig.length_metres(),"cropped":cropped,"remote":ARC.length_of(remote)})
 		if absf(error)<=.00005:
@@ -370,6 +364,11 @@ func update_geometry() -> bool:
 			yaw=clampf(yaw-error/slope,prescribed-deg_to_rad(.5),prescribed+deg_to_rad(.5))
 		geometry_profile.opening_correction_degrees=rad_to_deg(yaw-prescribed)
 	if geometry_valid:
+		# Cached trial lengths never replace the final independent array sum.
+		var cropped := ARC.length_of(local_result.dynamic_path)-ARC.length_of(rig.cockpit_lead)
+		display_total=rig.length_metres()+ARC.length_of(rig.local_fixed_end)+ARC.length_of(local_result.path)-cropped+ARC.length_of(local_result.end_path)
+		if absf(display_total-ledger.total_metres)>.00005: geometry_valid=false
+	if geometry_valid:
 		var show_started := Time.get_ticks_usec()
 		rig.show_geometry()
 		lab.review_options.show_held(lab)
@@ -385,6 +384,29 @@ func update_geometry() -> bool:
 	geometry_profile.floor_evaluations=sheet_model.floor_evaluations
 	geometry_profile.cockpit_rod_unresolved=sheet_model.rod_unresolved.duplicate()
 	return geometry_valid
+func _measure_rig(remote: PackedVector3Array,yaw: float) -> bool:
+	var rig: Node3D=lab.rig_display.rig
+	var joint: Vector3=actor.joint_boat()
+	var key := [yaw,rig.minimum_pitch,actor.rudder_angle(),remote[0],remote[1],joint,result.axis,actor.extension_span,rig.to_local(rig.deck.rope_anchor_global())]
+	rig.cockpit_lead=remote
+	if key==rig_measure_key:
+		geometry_profile.rig_cache_hits+=1
+		return true
+	rig.tiller_angle=actor.rudder_angle()
+	rig.set_angles(yaw,rig.minimum_pitch,false)
+	geometry_profile.rig_evaluations+=1
+	if not rig.geometry_valid:
+		geometry_profile.pin_failure_reason=rig.pin_result.get("reason","")
+		rig.pin_geometry.seed=Vector2.ZERO
+		rig.set_angles(yaw,rig.minimum_pitch,false)
+		geometry_profile.rig_evaluations+=1
+	var supported := ROD_CONTACT.route(rig.route,joint,result.axis,actor.extension_span)
+	rig.route=supported.path
+	geometry_profile.rod_unresolved=supported.unresolved
+	if not rig.geometry_valid: return false
+	rig_measure_length=rig.length_metres()+ARC.length_of(rig.local_fixed_end)
+	rig_measure_key=key
+	return true
 func _prescribed_yaw() -> float:
 	var yaw := BOOM.yaw(initial_yaw,-initial_yaw,progress)
 	if source_side==1:
@@ -393,17 +415,12 @@ func _prescribed_yaw() -> float:
 	elif progress>=.96: yaw=lerpf(yaw,end_yaw,smoothstep(.96,1,progress))
 	return yaw
 func _probe_display(local_result: Dictionary,yaw: float) -> Dictionary:
-	var rig: Node3D=lab.rig_display.rig
 	var dynamic: PackedVector3Array=local_result.dynamic_path
 	var remote := JOIN.remote(dynamic,lab.to_local(lab.ratchet.rope_anchor_global()))
 	if remote.size()<2: return {"valid":false}
-	rig.tiller_angle=actor.rudder_angle(); rig.cockpit_lead=remote
-	rig.set_angles(yaw,rig.minimum_pitch,false)
-	if not rig.geometry_valid: return {"valid":false}
-	var supported := ROD_CONTACT.route(rig.route,actor.joint_boat(),result.axis,actor.extension_span)
-	rig.route=supported.path
-	var cropped := ARC.length_of(dynamic)-ARC.length_of(remote)
-	return {"valid":true,"total":rig.length_metres()+ARC.length_of(rig.local_fixed_end)+ARC.length_of(local_result.path)-cropped+ARC.length_of(local_result.end_path)}
+	if not _measure_rig(remote,yaw): return {"valid":false}
+	var cropped: float=local_result.dynamic_length_m-ARC.length_of(remote)
+	return {"valid":true,"total":rig_measure_length+local_result.path_length_m-cropped+local_result.end_length_m}
 func update_camera() -> void:
 	if lab.follow_work_area: lab.first_person_view.update(lab); return
 	var basis: Basis

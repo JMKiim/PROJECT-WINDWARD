@@ -21,8 +21,18 @@ static func _patch(a: Vector3,b: Vector3,joint: Vector3,axis: Vector3,span: floa
 		if clear: return candidate
 	return result
 static func _body_clear(path: PackedVector3Array,caps: Array) -> bool:
+	if caps.is_empty(): return true
+	var bounds := []
+	for cap in caps:
+		var pad := Vector3.ONE*(float(cap[2])+.006001)
+		bounds.append([cap[0].min(cap[1])-pad,cap[0].max(cap[1])+pad])
 	for i in path.size()-1:
-		for cap in caps:
+		var low := path[i].min(path[i+1])
+		var high := path[i].max(path[i+1])
+		for index in caps.size():
+			var box: Array=bounds[index]
+			if low.x>box[1].x or high.x<box[0].x or low.y>box[1].y or high.y<box[0].y or low.z>box[1].z or high.z<box[0].z: continue
+			var cap: Array=caps[index]
 			var pair := Geometry3D.get_closest_points_between_segments(path[i],path[i+1],cap[0],cap[1])
 			if pair[0].distance_to(pair[1])<float(cap[2])+.006: return false
 	return true
@@ -30,17 +40,29 @@ static func route(path: PackedVector3Array,joint: Vector3,axis: Vector3,span: fl
 	if path.size()<2: return {"path":path,"unresolved":[]}
 	var output := PackedVector3Array([path[0]])
 	var unresolved := []
+	var tip := joint+axis*span
+	# Conservative broad phase only. All possible contacts still use the
+	# original closest-segment test/radius,including finite rod ends.
+	var padding := Vector3.ONE*.020011
+	var rod_low := joint.min(tip)-padding
+	var rod_high := joint.max(tip)+padding
 	var i := 0
 	while i<path.size()-1:
 		var a: Vector3=path[i]
 		var next := i+1
 		if free_inside_vertices:
 			while next<path.size()-1:
-				var nearest: Vector3=Geometry3D.get_closest_point_to_segment(path[next],joint,joint+axis*span)
+				var point: Vector3=path[next]
+				if point.x<rod_low.x or point.x>rod_high.x or point.y<rod_low.y or point.y>rod_high.y or point.z<rod_low.z or point.z>rod_high.z: break
+				var nearest: Vector3=Geometry3D.get_closest_point_to_segment(path[next],joint,tip)
 				if path[next].distance_to(nearest)>=.02001: break
 				next+=1
 		var b: Vector3=path[next]
-		var pair := Geometry3D.get_closest_points_between_segments(a,b,joint,joint+axis*span)
+		var low := a.min(b)
+		var high := a.max(b)
+		if low.x>rod_high.x or high.x<rod_low.x or low.y>rod_high.y or high.y<rod_low.y or low.z>rod_high.z or high.z<rod_low.z:
+			output.append(b); i=next; continue
+		var pair := Geometry3D.get_closest_points_between_segments(a,b,joint,tip)
 		if pair[0].distance_to(pair[1])>=.020: output.append(b); i=next; continue
 		var patch := _patch(a,b,joint,axis,span)
 		if patch.valid and not _body_clear(patch.path,caps): patch={"valid":false,"reason":"rod wrap body contact"}

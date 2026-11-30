@@ -15,6 +15,9 @@ var first_person := false
 var valid := false
 var course_limited := false
 var update_ms := 0.0
+signal profile_tick(sample: Dictionary)
+var profile_enabled := false
+var profile_sample := {}
 var controls_focused := true
 var crew_center_boat := Vector3.ZERO
 var sail_center_boat := Vector3.ZERO
@@ -158,6 +161,10 @@ func _crew_center_of_mass() -> Vector3:
 
 func advance_controls(delta: float, rudder_input: float, sheet_input: float) -> void:
 	if not valid: return
+	var profile: Dictionary=profile_sample
+	if profile_enabled:
+		profile.phase=deck.tack.phase; profile.gybe=deck.tack.is_gybe(); profile.source=deck.tack.source_side
+	var marker := began
 	if not is_finite(delta) or delta<=0 or not is_finite(rudder_input) or not is_finite(sheet_input): return
 	var began := Time.get_ticks_usec()
 	var previous_boom: float=boat.sailing_state.boom_angle_radians
@@ -179,14 +186,28 @@ func advance_controls(delta: float, rudder_input: float, sheet_input: float) -> 
 	if not busy and not is_zero_approx(hike_input):
 		deck.session.request_hike(deck.session.requested_hike+hike_input*delta*.5)
 	# Set the gaze target before the session's one combined pose sample.
+	if profile_enabled: profile.inputs_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	deck.look_yaw=look.x; deck.look_pitch=look.y
+	if profile_enabled: profile.session_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	if first_person and (not busy or manual_trim): deck.actor.look_pose.set_target(look.x,look.y)
 	if not busy or manual_trim or deck.tack.phase in ["PREP","POST"]: deck.session.advance(delta)
 	if busy and controls_focused:
+	if profile_enabled: profile.maneuver_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
+	if profile_enabled: profile.geometry_before=deck.tack.geometry_signature.duplicate()
 		sailing_tack.prepare_tick()
+	if profile_enabled: profile.preview_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 		deck.tack.advance(delta)
 	deck._refresh_preview()
 	_publish_state()
+	if profile_enabled:
+		profile.publish_ms=(Time.get_ticks_usec()-marker)/1000.0
+		profile.bridge_ms=update_ms
+		profile.eye=first_person
+		profile.geometry_changed=profile.geometry_before!=deck.tack.geometry_signature
+		profile.compose_ms=deck.tack.compose_ms if profile.phase=="CROSS" and controls_focused else 0.0
+		profile.geometry_ms=deck.tack.geometry_ms if profile.geometry_changed else 0.0
+		profile.geometry=deck.tack.geometry_profile.duplicate() if profile.geometry_changed else {}
+		profile_tick.emit(profile)
 	if valid: boat.sailing_state.boom_angular_velocity=wrapf(boat.sailing_state.boom_angle_radians-previous_boom,-PI,PI)/delta
 	update_ms = (Time.get_ticks_usec()-began)/1000.0
 

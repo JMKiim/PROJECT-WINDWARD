@@ -44,10 +44,24 @@ func _line(a: Vector3,b: Vector3,coarse := false) -> PackedVector3Array:
 		points.append(p)
 	return points
 func _clear(points: PackedVector3Array) -> bool:
+	if points.size()<2: return true
+	# Reject capsules outside the whole polyline before walking its many
+	# segments. Min/max unions contain every original segment exactly;
+	# surviving tests keep the same order,bounds and narrow-phase radius.
+	var path_low := points[0]
+	var path_high := points[0]
+	for point in points:
+		path_low=path_low.min(point); path_high=path_high.max(point)
+	var candidates := PackedInt32Array()
+	for j in caps.size():
+		var box: Array=cap_bounds[j]
+		if path_low.x>box[1].x or path_high.x<box[0].x or path_low.y>box[1].y or path_high.y<box[0].y or path_low.z>box[1].z or path_high.z<box[0].z: continue
+		candidates.append(j)
+	if candidates.is_empty(): return true
 	for i in points.size()-1:
 		var low := points[i].min(points[i+1])
 		var high := points[i].max(points[i+1])
-		for j in caps.size():
+		for j: int in candidates:
 			var box: Array=cap_bounds[j]
 			if low.x>box[1].x or high.x<box[0].x or low.y>box[1].y or high.y<box[0].y or low.z>box[1].z or high.z<box[0].z: continue
 			var pair := Geometry3D.get_closest_points_between_segments(points[i],points[i+1],caps[j][0],caps[j][1])

@@ -84,7 +84,12 @@ func build(cockpit_metres: float) -> Dictionary:
 		result.logical_cockpit_metres=cockpit_metres
 		result.display_budget_metres=desired
 		result.presentation_extra_metres=desired-cockpit_metres
-		result.display_error_m=STOPPER.length_of(result.path)-cockpit_metres
+		result.display_error_m=result.path_length_m-cockpit_metres
+		# Only the crossing inverse consumes these lengths. Do not add a
+		# new full-path traversal to normal sailing or stationary playback.
+		if crossing() and not result.has("dynamic_length_m"):
+			result.dynamic_length_m=STOPPER.length_of(result.dynamic_path)
+			result.end_length_m=_end_length(result.end_path)
 	return result
 func _prefix() -> PackedVector3Array:
 	if maneuver!=null and maneuver.phase=="ENTRY" and maneuver.has_method("entry_sheet_prefix"):
@@ -313,7 +318,12 @@ func _route_prefix(path: PackedVector3Array,caps: Array) -> PackedVector3Array:
 		for index in range(1,points.size()):
 			var needed: bool=fixed[index] or index==points.size()-1
 			if not needed:
-				for cap in caps:
+				var low := shorter[-1].min(points[index+1])
+				var high := shorter[-1].max(points[index+1])
+				for cap_index in caps.size():
+					var box: Array=bounds[cap_index]
+					if low.x>box[1].x or high.x<box[0].x or low.y>box[1].y or high.y<box[0].y or low.z>box[1].z or high.z<box[0].z: continue
+					var cap: Array=caps[cap_index]
 					var pair := Geometry3D.get_closest_points_between_segments(shorter[-1],points[index+1],cap[0],cap[1])
 					if pair[0].distance_to(pair[1])<float(cap[2])+.012: needed=true; break
 				if not needed:

@@ -17,6 +17,19 @@ var geometry_signature := []
 var routed_prefix := PackedVector3Array()
 var fall_profile := PackedVector3Array()
 var grasp_knots := PackedInt32Array()
+var measured_end := PackedVector3Array()
+var measured_end_length := 0.0
+var profile_build := false
+var build_costs := {}
+func _build_mark(stage: String,started: int) -> int:
+	var now := Time.get_ticks_usec()
+	build_costs[stage]=int(build_costs.get(stage,0))+now-started
+	return now
+func _end_length(path: PackedVector3Array) -> float:
+	if path!=measured_end:
+		measured_end=path
+		measured_end_length=STOPPER.length_of(path)
+	return measured_end_length
 func _caps(specs: Array) -> Array:
 	var result := []
 	for cap in specs:
@@ -159,14 +172,18 @@ func _route_prefix(path: PackedVector3Array,caps: Array) -> PackedVector3Array:
 	return points
 func build(cockpit_metres: float) -> Dictionary:
 	if actor==null or hull==null or not is_finite(cockpit_metres) or cockpit_metres<0: return {"valid":false,"reason":"missing grasp/floor or invalid amount"}
+	var marker := Time.get_ticks_usec() if profile_build else 0
 	# One finalized grasp path. Display geometry never drives the ledger.
 	var prefix := _prefix()
 	if prefix.size()<2: return {"valid":false,"reason":"grasp outlet missing"}
 	var outlet := prefix[-1]
-	var touch := _touch_point(outlet)
+	# The raw-prefix touch was always overwritten by the routed outlet or
+	# the cached fall endpoint. Prepare it only where it is actually used.
+	var touch := Vector3.ZERO
 	var contact_caps := _caps([["Hips","UpperChest",.164],["LeftUpperLeg","LeftLowerLeg",.104],["RightUpperLeg","RightLowerLeg",.104],["LeftLowerLeg","LeftFoot",.080],["RightLowerLeg","RightFoot",.080],["LeftFoot","LeftToes",.066],["RightFoot","RightToes",.066]])
 	var route_caps := _caps([["Hips","UpperChest",.1569],["LeftUpperLeg","LeftLowerLeg",.0969],["RightUpperLeg","RightLowerLeg",.0969],["LeftLowerLeg","LeftFoot",.078],["RightLowerLeg","RightFoot",.078],["LeftFoot","LeftToes",.065],["RightFoot","RightToes",.065]])
 	var signature := [prefix,cockpit_metres,actor.seat_side,contact_caps,grasp_knots]
+	if profile_build: marker=_build_mark("header",marker)
 	if signature==last_signature and not last_result.is_empty(): return last_result
 	var geometry := [prefix,actor.seat_side,contact_caps,grasp_knots]
 	if geometry!=geometry_signature:
@@ -175,6 +192,7 @@ func build(cockpit_metres: float) -> Dictionary:
 		touch=_touch_point(outlet)
 		fall_profile=_fall_path(outlet,touch,contact_caps)
 		geometry_signature=geometry.duplicate(true)
+	if profile_build: marker=_build_mark("route_fall",marker)
 	prefix=routed_prefix
 	outlet=prefix[-1]
 	var fall := fall_profile
@@ -184,33 +202,49 @@ func build(cockpit_metres: float) -> Dictionary:
 	var suspended := STOPPER.length_of(fall)
 	var straight_floor := _surface_line(touch,ground[0])
 	var grounded: bool=cockpit_metres-held_length>=suspended+STOPPER.length_of(straight_floor)
+	if profile_build: marker=_build_mark("probe",marker)
 	if not grounded:
 		var free_path := fall.duplicate()
 		free_path.append_array(straight_floor.slice(1))
 		free_path=FREE_END.cut(free_path,cockpit_metres-held_length)
 		var result := prefix.duplicate()
 		result.append_array(free_path.slice(1))
+		if profile_build: marker=_build_mark("assembly",marker)
 		var ending := _place_end(result[-1])
-		last_result={"valid":true,"path":result,"end_path":ending,"fall_path":free_path,"held_metres":held_length,"suspended_metres":minf(suspended,STOPPER.length_of(free_path)),"floor_metres":maxf(0,STOPPER.length_of(free_path)-suspended),"logical_cockpit_metres":cockpit_metres,"display_error_m":STOPPER.length_of(result)-cockpit_metres,"floor_points":0,"outlet":outlet,"touch":result[-1],"routing":routing,"grounded":false}
+		if profile_build: marker=_build_mark("end",marker)
+		var path_length := STOPPER.length_of(result)
+		var free_length := STOPPER.length_of(free_path)
+		last_result={"valid":true,"path":result,"end_path":ending,"fall_path":free_path,"held_metres":held_length,"suspended_metres":minf(suspended,free_length),"floor_metres":maxf(0,free_length-suspended),"logical_cockpit_metres":cockpit_metres,"display_error_m":path_length-cockpit_metres,"floor_points":0,"outlet":outlet,"touch":result[-1],"routing":routing,"grounded":false}
 		last_result.dynamic_path=result
+		last_result.path_length_m=path_length
 		last_result.pile_points=0
 		last_signature=signature.duplicate(true)
+		if profile_build: _build_mark("result",marker)
 		return last_result
 	var available := maxf(0,cockpit_metres-held_length-suspended)
 	var sample := _floor_parameter(touch,available)
+	if profile_build: marker=_build_mark("inverse",marker)
 	var floor_path := _surface_line(touch,sample.point)
+	if profile_build: marker=_build_mark("surface",marker)
 	var dynamic := prefix.duplicate()
 	dynamic.append_array(fall.slice(1))
 	dynamic.append_array(floor_path.slice(1))
 	dynamic.append(ground[sample.index])
-	for index in range(sample.index,-1,-1): floor_path.append(ground[index])
+	# The native slice/reverse keeps the exact authored vertices/order.
+	var stored_tail := ground.slice(0,sample.index+1)
+	stored_tail.reverse()
+	floor_path.append_array(stored_tail)
 	var result := prefix.duplicate()
 	result.append_array(fall.slice(1))
 	result.append_array(floor_path.slice(1))
-	last_result={"valid":true,"path":result,"end_path":end_path,"fall_path":fall,"held_metres":held_length,"suspended_metres":suspended,"floor_metres":STOPPER.length_of(floor_path),"logical_cockpit_metres":cockpit_metres,"display_error_m":STOPPER.length_of(result)-cockpit_metres,"floor_points":floor_path.size(),"outlet":outlet,"touch":touch,"routing":routing,"grounded":true}
+	if profile_build: marker=_build_mark("assembly",marker)
+	var path_length := STOPPER.length_of(result)
+	last_result={"valid":true,"path":result,"end_path":end_path,"fall_path":fall,"held_metres":held_length,"suspended_metres":suspended,"floor_metres":STOPPER.length_of(floor_path),"logical_cockpit_metres":cockpit_metres,"display_error_m":path_length-cockpit_metres,"floor_points":floor_path.size(),"outlet":outlet,"touch":touch,"routing":routing,"grounded":true}
 	last_result.dynamic_path=dynamic
+	last_result.path_length_m=path_length
 	last_result.pile_points=sample.index+1
 	last_signature=signature.duplicate(true)
+	if profile_build: _build_mark("result",marker)
 	return last_result
 
 func _floor_parameter_binary(touch: Vector3,available: float) -> Dictionary:
