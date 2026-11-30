@@ -21,8 +21,7 @@ uniform vec3 wave_phase_offsets = vec3(0.47, 2.19, 4.03);
 uniform float cross_swell_strength = 0.36;
 
 varying vec3 world_vertex;
-varying vec3 world_wave_normal;
-varying float combined_wave_height;
+varying vec3 wave_phase;
 
 
 vec2 normalized_or_right(vec2 direction) {
@@ -95,31 +94,20 @@ float irregular_mask(float broad_value, float detail_value) {
 }
 
 
+vec3 scaled_amplitudes() {
+	return wave_amplitudes * vec3(wave_amplitude_scale,
+		wave_amplitude_scale * cross_swell_strength, 1.0);
+}
+
 void vertex() {
 	vec3 original_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 direction_a = normalized_or_right(wind_direction);
 	vec2 direction_b = normalized_or_right(secondary_wave_direction);
 	vec2 advected_world_position = original_world.xz - surface_flow_offset;
-	float phase_a = dot(advected_world_position, direction_a) * wave_numbers.x - simulation_time * wave_angular_speeds.x + wave_phase_offsets.x;
-	float phase_b = dot(advected_world_position, direction_b) * wave_numbers.y - simulation_time * wave_angular_speeds.y + wave_phase_offsets.y;
-	float phase_c = dot(advected_world_position, direction_a) * wave_numbers.z - simulation_time * wave_angular_speeds.z + wave_phase_offsets.z;
-	combined_wave_height = (
-		sea_level
-		+ sin(phase_a) * wave_amplitudes.x * wave_amplitude_scale
-		+ sin(phase_b) * wave_amplitudes.y * wave_amplitude_scale * cross_swell_strength
-		+ sin(phase_c) * wave_amplitudes.z
-	);
-	VERTEX.y += combined_wave_height;
-
-	vec2 wave_gradient = (
-		direction_a * cos(phase_a) * wave_amplitudes.x * wave_amplitude_scale * wave_numbers.x
-		+ direction_b * cos(phase_b) * wave_amplitudes.y * wave_amplitude_scale * cross_swell_strength * wave_numbers.y
-		+ direction_a * cos(phase_c) * wave_amplitudes.z * wave_numbers.z
-	);
-	NORMAL = normalize(vec3(-wave_gradient.x, 1.0, -wave_gradient.y));
-	world_wave_normal = normalize(
-		(MODEL_NORMAL_MATRIX * NORMAL)
-	);
+	float along_wind = dot(advected_world_position, direction_a);
+	wave_phase = vec3(along_wind, dot(advected_world_position, direction_b), along_wind)
+		* wave_numbers - simulation_time * wave_angular_speeds + wave_phase_offsets;
+	VERTEX.y += sea_level + dot(sin(wave_phase), scaled_amplitudes());
 	world_vertex = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
@@ -168,7 +156,13 @@ void fragment() {
 		+ fine_sample.yz * fine_weight
 	);
 	vec2 micro_gradient = detail_gradient * 0.14;
-	vec3 macro_world_normal = normalize(world_wave_normal);
+	// Phase is affine in world XZ. Evaluating after interpolation keeps crest
+	// highlights travelling smoothly even on the coarsest water mesh.
+	vec3 amplitude = scaled_amplitudes();
+	vec3 slope = cos(wave_phase) * amplitude * wave_numbers;
+	vec2 gradient = normalized_or_right(wind_direction) * (slope.x + slope.z)
+		+ normalized_or_right(secondary_wave_direction) * slope.y;
+	vec3 macro_world_normal = normalize(vec3(-gradient.x, 1.0, -gradient.y));
 	vec3 detailed_world_normal = normalize(vec3(
 		macro_world_normal.x - micro_gradient.x,
 		max(0.2, macro_world_normal.y),
@@ -177,7 +171,7 @@ void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(detailed_world_normal, 0.0)).xyz);
 
 	float macro_slope = length(macro_world_normal.xz);
-	float relative_crest_height = combined_wave_height - sea_level;
+	float relative_crest_height = dot(sin(wave_phase), amplitude);
 	float breakup = irregular_mask(broad_sample.x, detail_value);
 	float crest = (
 		smoothstep(0.025, 0.065, macro_slope)
@@ -195,8 +189,8 @@ void fragment() {
 	);
 	float color_mix = clamp(
 		0.075
-		+ broad_sample.x * 0.10
-		+ detail_value * 0.035
+		+ broad_sample.x * 0.16
+		+ smoothstep(0.32, 0.70, detail_value) * 0.20
 		+ crest * 0.14
 		+ fresnel * 0.085,
 		0.0,
