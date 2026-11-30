@@ -1,6 +1,7 @@
 extends RefCounted
 ## Presentation-only settings. Never writes sailing state,clocks or contacts.
 const DEFAULTS := {"render_scale":100,"msaa":2,"shadows":true,"shadow_distance":100,"water_detail":256,"texture_filter":0,"ambient_percent":100,"fps_limit":0,"vsync":true}
+const DISPLAY := preload("res://src/ui/display_options.gd")
 const ALLOWED := {"render_scale":[75,85,100],"msaa":[0,1,2,3],"shadows":[false,true],"shadow_distance":[30,60,100,160],"water_detail":[128,192,256,384],"texture_filter":[0,1],"ambient_percent":[60,100,140],"fps_limit":[0,30,60,120],"vsync":[false,true]}
 const PRESETS := {
 	"low":{"render_scale":75,"msaa":0,"shadows":false,"shadow_distance":30,"water_detail":128,"texture_filter":0},
@@ -8,6 +9,7 @@ const PRESETS := {
 	"high":{"render_scale":100,"msaa":2,"shadows":true,"shadow_distance":100,"water_detail":256,"texture_filter":0},
 	"very_high":{"render_scale":100,"msaa":3,"shadows":true,"shadow_distance":160,"water_detail":384,"texture_filter":1}}
 var values := DEFAULTS.duplicate()
+var saved_display := {}
 var storage_path := "user://graphics.cfg"
 var load_message := ""
 var materials := []
@@ -33,11 +35,24 @@ func load_config() -> void:
 	var candidate := {}
 	for key in DEFAULTS: candidate[key]=config.get_value("graphics",key,DEFAULTS[key])
 	values=sanitize(candidate)
+	if config.has_section_key("display","mode"):
+		var profile := {"mode":config.get_value("display","mode")}
+		if profile.mode=="window": profile["size"]=config.get_value("display","size",Vector2i.ZERO)
+		if DISPLAY.valid_shape(profile): saved_display=profile
+		else: load_message="저장된 화면 설정이 유효하지 않아 실행할 때의 창을 유지해요."
 func save_config() -> Error:
 	var config := ConfigFile.new()
 	config.set_value("meta","version",1)
 	for key in DEFAULTS: config.set_value("graphics",key,values[key])
-	return config.save(storage_path)
+	for key in saved_display: config.set_value("display",key,saved_display[key])
+	# Do not truncate the last confirmed settings if writing the new file fails.
+	var path := ProjectSettings.globalize_path(storage_path)
+	var temporary := path+".%d.tmp" % OS.get_process_id()
+	var result := config.save(temporary)
+	if result!=OK: return result
+	result=DirAccess.rename_absolute(temporary,path)
+	if result!=OK: DirAccess.remove_absolute(temporary)
+	return result
 func preset_name() -> String:
 	for preset in PRESETS:
 		var matches := true
