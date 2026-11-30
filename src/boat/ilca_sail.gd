@@ -67,6 +67,19 @@ var _last_cunningham_tension := INF
 var _clew_target_local := DEFAULT_CLEW_TARGET_LOCAL
 var _geometry_dirty := false
 var _surface_attachments: Array[Dictionary] = []
+var _fitted_spar := Vector3.ZERO # lower/upper radii, lower-to-upper station above tack
+var _fitted_mast_height := 0.0
+var _fitted_material: ShaderMaterial
+
+
+func fit_to_mast(lower_radius: float, upper_radius: float, joint_above_tack: float, top_above_tack: float) -> void:
+	_fitted_spar = Vector3(lower_radius, upper_radius, joint_above_tack)
+	_fitted_mast_height = top_above_tack
+
+
+func cunningham_cringle_hc() -> Vector2:
+	# Keep the entire eye accessible behind the sleeve's folded aft seam.
+	return Vector2(CUNNINGHAM_CRINGLE_HC.x, 0.034) if _fitted_spar.x > 0.0 else CUNNINGHAM_CRINGLE_HC
 
 
 func _ready() -> void:
@@ -90,7 +103,7 @@ func _ready() -> void:
 	_prepare_authorized_sail_button("../AuthorizedSailButtonStarboard")
 	_register_surface_attachment("../AuthorizedSailButton", AUTHORIZED_SAIL_BUTTON_HC, -1.0)
 	_register_surface_attachment("../AuthorizedSailButtonStarboard", AUTHORIZED_SAIL_BUTTON_HC, 1.0)
-	_register_surface_attachment("../TackGrommet", CUNNINGHAM_CRINGLE_HC, 0.0, &"through_cloth")
+	_register_surface_attachment("../TackGrommet", cunningham_cringle_hc(), 0.0, &"through_cloth")
 	_update_surface_attachments()
 	_last_outhaul_tension = outhaul_tension
 	_last_cunningham_tension = cunningham_tension
@@ -144,7 +157,7 @@ func _register_surface_attachment(
 	orientation: StringName = &"face",
 	offset: float = SAIL_DETAIL_OFFSET_METERS
 ) -> void:
-	var attachment := get_node_or_null(path) as Node3D
+	var attachment := _attachment_node(path)
 	if attachment:
 		_surface_attachments.append({
 			"node": attachment,
@@ -155,8 +168,15 @@ func _register_surface_attachment(
 		})
 
 
+func _attachment_node(path: NodePath) -> Node3D:
+	# The installed cloth owns moving fittings. The original scene keeps
+	# its fittings next to a stationary sail in the same pivot frame.
+	var local := get_node_or_null(NodePath(str(path.get_name(path.get_name_count() - 1)))) as Node3D
+	return local if local else get_node_or_null(path) as Node3D
+
+
 func _prepare_authorized_sail_button(path: NodePath) -> void:
-	var button := get_node_or_null(path) as MeshInstance3D
+	var button := _attachment_node(path) as MeshInstance3D
 	if not button:
 		return
 	button.mesh = _build_authorized_sail_button_mesh()
@@ -234,7 +254,17 @@ func _build_sail_mesh() -> ArrayMesh:
 	cloth.index()
 	cloth.generate_normals()
 	cloth.commit(sail_mesh)
-	sail_mesh.surface_set_material(0, _make_cloth_material())
+	if _fitted_spar.x > 0.0:
+		if not _fitted_material:
+			_fitted_material = ShaderMaterial.new()
+			_fitted_material.shader = preload("res://src/boat/fitted_sailcloth.gdshader")
+			_fitted_material.set_shader_parameter(&"sail_print_texture", preload("res://src/boat/ilca7_mark.svg"))
+			_fitted_material.set_shader_parameter(&"sail_print_enabled", true)
+		_fitted_material.set_shader_parameter(&"cunningham_eye_m", sail_surface_point(cunningham_cringle_hc()))
+		_fitted_material.set_shader_parameter(&"clew_eye_m", _clew_target_local)
+		sail_mesh.surface_set_material(0, _fitted_material)
+	else:
+		sail_mesh.surface_set_material(0, _make_cloth_material())
 	sail_mesh.surface_set_name(0, "cloth")
 	window.index()
 	window.generate_normals()
@@ -472,6 +502,18 @@ func _boundary_sample(boundary: StringName, ratio: float) -> Vector3:
 
 
 func _build_luff_sleeve() -> void:
+	if _fitted_spar.x > 0.0:
+		var pocket := MeshInstance3D.new()
+		pocket.name = "LuffSleeve"
+		pocket.position = luff_boundary_point(0.0)
+		pocket.mesh = preload("res://src/boat/fitted_luff_sleeve.gd").build(_fitted_mast_height, _fitted_spar.x, _fitted_spar.y, _fitted_spar.z)
+		var fabric := _make_cloth_material()
+		fabric.albedo_color = Color.WHITE
+		fabric.vertex_color_use_as_albedo = true
+		fabric.roughness = 0.91
+		pocket.material_override = fabric
+		add_child(pocket)
+		return
 	# The sail wraps around the mast in a cloth luff sleeve.  This rotating tube
 	# hides the spar wherever the sail is fitted while leaving the aluminium mast
 	# visible below the tack and just above the head.
@@ -771,6 +813,10 @@ func _make_seam_material() -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.albedo_color = Color(0.24, 0.27, 0.27, 0.72)
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	if _fitted_spar.x > 0.0:
+		# Sewn panel boundaries pick up the panel beneath, not dark ink.
+		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		material.albedo_color = Color(0.50, 0.52, 0.48, 0.40)
 	return material
 
 
@@ -780,6 +826,11 @@ func _make_batten_material() -> StandardMaterial3D:
 	material.roughness = 0.7
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	if _fitted_spar.x > 0.0:
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		material.albedo_color = Color(0.83, 0.85, 0.82)
+		material.backlight_enabled = true
+		material.backlight = Color(0.38, 0.39, 0.36)
 	return material
 
 
@@ -789,6 +840,11 @@ func _make_batten_pocket_material() -> StandardMaterial3D:
 	material.roughness = 0.78
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	if _fitted_spar.x > 0.0:
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		material.albedo_color = Color(0.90, 0.91, 0.88)
+		material.backlight_enabled = true
+		material.backlight = Color(0.44, 0.45, 0.42)
 	return material
 
 

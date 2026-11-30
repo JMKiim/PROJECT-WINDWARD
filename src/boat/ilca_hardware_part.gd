@@ -799,24 +799,53 @@ func _build_eye_strap() -> void:
 
 
 func _build_gooseneck() -> void:
-	# A 45 mm wide, 2 mm saddle on the lower spar, not a solid 122 mm band.
-	# Pin/saddle dimensions follow ASP4109; fore-aft offsets remain provisional.
-	for index in 16:
-		var angle := lerpf(-.72,.72,(index+.5)/16.0)
-		_add_box("Saddle%d" % index,Vector3(.0032,.055,.002),Vector3(sin(angle)*.03275,0,cos(angle)*.03275),_stainless,Vector3(0,angle,0))
-	for side in [-1.0, 1.0]:
-		_add_box(
-			"PortLug" if side < 0.0 else "StarboardLug",
-			Vector3(0.002, 0.018, 0.081),
-			Vector3(side * 0.008, 0.0, 0.0705),
-			_stainless
-		)
-		for y in [-.018,.018]:
-			_add_cylinder("Rivet",.003,.0025,Vector3(side*.015,y,.030),_stainless,Vector3(PI*.5,0,0))
+	# Continuous bent sheet: 45 mm developed width, 2 mm thick (ASP4109).
+	# The cheek profile and fore-aft stand-off are visual estimates.
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half_angle := .0225/.03275
+	for index in 24:
+		var a := lerpf(-half_angle,half_angle,index/24.0)
+		var b := lerpf(-half_angle,half_angle,(index+1)/24.0)
+		var ra := Vector3(sin(a),0,cos(a))
+		var rb := Vector3(sin(b),0,cos(b))
+		var ya := Vector3.UP*_saddle_half_height(a)
+		var yb := Vector3.UP*_saddle_half_height(b)
+		var inner := .03175
+		var outer := .03375
+		_surface_quad(surface,ra*outer-ya,rb*outer-yb,rb*outer+yb,ra*outer+ya,ra+rb)
+		_surface_quad(surface,ra*inner-ya,ra*inner+ya,rb*inner+yb,rb*inner-yb,-ra-rb)
+		for sign_y: float in [-1.0,1.0]:
+			_surface_quad(surface,ra*inner+ya*sign_y,rb*inner+yb*sign_y,rb*outer+yb*sign_y,ra*outer+ya*sign_y,Vector3.UP*sign_y)
+		if index==0: _surface_quad(surface,ra*inner-ya,ra*outer-ya,ra*outer+ya,ra*inner+ya,Vector3.LEFT)
+		if index==23: _surface_quad(surface,rb*inner-yb,rb*outer-yb,rb*outer+yb,rb*inner+yb,Vector3.RIGHT)
+	surface.index()
+	var saddle := MeshInstance3D.new()
+	saddle.name="Saddle"
+	saddle.mesh=surface.commit()
+	saddle.material_override=_stainless
+	add_child(saddle)
+	var cheek := PackedVector2Array([
+		Vector2(.030,-.020),Vector2(.042,-.017),Vector2(.077,-.010),
+		Vector2(.105,-.008),Vector2(.1105,-.0055),Vector2(.113,0),
+		Vector2(.1105,.0055),Vector2(.105,.008),Vector2(.077,.010),
+		Vector2(.042,.017),Vector2(.030,.020)])
+	for side: float in [-1.0,1.0]:
+		_add_profile_part("PortLug" if side<0 else "StarboardLug",cheek,.0022,Vector3.RIGHT*side*.008,_stainless,.00045)
+		var angle := side*.46
+		var radial := Vector3(sin(angle),0,cos(angle))
+		for y: float in [-.018,.018]:
+			var rivet := _add_cylinder("Rivet",.0024,.0043,radial*.03455+Vector3.UP*y,_stainless,Vector3.ZERO,.0031)
+			rivet.basis=Basis(Vector3.UP,angle)*Basis(Vector3.RIGHT,PI*.5)
 	_add_cylinder(
 		"PitchAxle", 0.024, 0.003, Vector3(0.0, 0.0, 0.105), _stainless,
 		Vector3(0.0, 0.0, PI * 0.5)
 	)
+
+
+func _saddle_half_height(angle: float) -> float:
+	var corner_x := clampf(absf(angle)*.03275-.0185,0,.004)
+	return .0235+sqrt(maxf(0,.004*.004-corner_x*corner_x))
 
 
 func _build_sail_cringle() -> void:

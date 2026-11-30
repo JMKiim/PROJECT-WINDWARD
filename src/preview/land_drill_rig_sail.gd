@@ -61,8 +61,40 @@ func setup(value: Node3D) -> bool:
 		else: low=pitch
 	closed_pitch=low
 	reader.free()
+	var grommet := Node3D.new()
+	grommet.name="TackGrommet"
+	var lip := MeshInstance3D.new()
+	lip.name="Eyelet"
+	var lip_ring := TorusMesh.new()
+	lip_ring.inner_radius=.010
+	lip_ring.outer_radius=.018
+	lip_ring.rings=32
+	lip_ring.ring_segments=8
+	lip.mesh=lip_ring
+	lip.rotation.z=PI*.5
+	lip.material_override=metal
+	grommet.add_child(lip)
+	add_child(grommet)
+	preload("res://src/boat/sail_identification.gd").install(self)
 	cloth=SAIL.new()
 	cloth.name="TrainingSail"
+	var lower := rig.get_node("LowerMast") as MeshInstance3D
+	var upper := rig.get_node("UpperMast") as MeshInstance3D
+	var lower_tube := lower.mesh as CylinderMesh
+	var upper_tube := upper.mesh as CylinderMesh
+	var tack_y: float=CONTRACT.SAIL_HEAD.y-SAIL.LUFF_SPAN_METERS
+	var collar := upper.get_node("JointCollar") as MeshInstance3D
+	var cap := upper.get_node("HeadPlug") as MeshInstance3D
+	var lip_top: Vector3=upper.transform*(collar.transform*collar.get_aabb().end)
+	var cap_top: Vector3=upper.transform*(cap.transform*cap.get_aabb().end)
+	cloth.fit_to_mast(lower_tube.top_radius,upper_tube.bottom_radius,
+		lip_top.y-tack_y,cap_top.y-tack_y)
+	# Fitted items must inherit the SAME yaw and vertical rebase as the
+	# cloth, including on frames where the local clew does not rebuild.
+	for item_name in ["TackGrommet","AuthorizedSailButton","AuthorizedSailButtonStarboard"]:
+		var item := get_node(item_name)
+		remove_child(item)
+		cloth.add_child(item)
 	cloth.set_process(false)
 	add_child(cloth)
 	cloth.set_process(false)
@@ -103,6 +135,18 @@ static func _band_mesh() -> ArrayMesh:
 		for sign_z: float in [-1.0,1.0]:
 			var shift := Vector3.BACK*BAND_WIDTH*.5*sign_z
 			_quad(surface,ra*BAND_INNER+shift,rb*BAND_INNER+shift,rb*BAND_OUTER+shift,ra*BAND_OUTER+shift,Vector3.BACK*sign_z)
+	# A narrow folded keeper links the wide cuff to the lower lip of
+	# the sail eye. A circle tangent to another circle is not a joint.
+	var keeper := PackedVector3Array([
+		Vector3(-.018,.020,.011),Vector3(-.007,.030,.004),
+		Vector3(-.004,.0355,.002),Vector3(.004,.0355,.002),
+		Vector3(.007,.030,.004),Vector3(.018,.020,.011)])
+	for i in range(keeper.size()-1):
+		var a := keeper[i]
+		var b := keeper[i+1]
+		var normal := Vector3(-(b.y-a.y),b.x-a.x,0).normalized()
+		_quad(surface,Vector3(a.x,a.y,-a.z),Vector3(b.x,b.y,-b.z),
+			Vector3(b.x,b.y,b.z),Vector3(a.x,a.y,a.z),normal)
 	surface.index()
 	return surface.commit()
 

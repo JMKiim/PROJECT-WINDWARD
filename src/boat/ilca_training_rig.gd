@@ -85,34 +85,46 @@ func setup(floor_mesh: MeshInstance3D, deck_block: MeshInstance3D) -> void:
 	deck = deck_block
 	# Tube diameters remain provisional visual dimensions, independent of the
 	# verified longitudinal fitting datums and measured rope centerline.
-	_tube("LowerMast",.03175,LOWER_LENGTH,Vector3(0,MAST_BASE_Y+LOWER_LENGTH*.5,HULL.MAST_CENTER_Z),self)
-	_tube("UpperMast",.0254,UPPER_LENGTH,Vector3(0,MAST_BASE_Y+LOWER_LENGTH-UPPER_INSERTION+UPPER_LENGTH*.5,HULL.MAST_CENTER_Z),self)
+	var lower := _tube("LowerMast",.03175,LOWER_LENGTH-.018,Vector3(0,MAST_BASE_Y+LOWER_LENGTH*.5,HULL.MAST_CENTER_Z),self)
+	var upper := _tube("UpperMast",.0254,UPPER_LENGTH-.018,Vector3(0,MAST_BASE_Y+LOWER_LENGTH-UPPER_INSERTION+UPPER_LENGTH*.5,HULL.MAST_CENTER_Z),self)
+	var polymer := StandardMaterial3D.new()
+	polymer.albedo_color = Color("303638")
+	polymer.roughness = .54
+	# Deck socket and its bottom belong to the hull. The heel rests on the
+	# existing socket bottom; no flange or opaque disc covers the deck opening.
+	_turned("HeelPlug",lower,Vector3.DOWN*LOWER_LENGTH*.5,polymer,[
+		Vector2(0,0),Vector2(.024,0),Vector2(.030,.003),Vector2(.03175,.007),Vector2(.03175,.009)])
+	# Bearing inside the lower tube, 305 mm below the stop. This restores the
+	# inserted end of the upper section as well as its visible head fitting.
+	_turned("HeelBush",upper,Vector3.DOWN*UPPER_LENGTH*.5,polymer,[
+		Vector2(0,0),Vector2(.0274,0),Vector2(.0294,.003),Vector2(.0294,.007),
+		Vector2(.028,.009),Vector2(.0254,.009)])
+	var collar_y := UPPER_INSERTION-UPPER_LENGTH*.5
+	_turned("JointCollar",upper,Vector3.UP*collar_y,polymer,[
+		Vector2(.0254,-.009),Vector2(.03175,-.009),Vector2(.0324,-.007),
+		Vector2(.0324,.004),Vector2(.0314,.008),Vector2(.0274,.015),Vector2(.0254,.015)])
+	_turned("HeadPlug",upper,Vector3.UP*UPPER_LENGTH*.5,polymer,[
+		Vector2(.0254,-.009),Vector2(.0255,-.005),Vector2(.024,-.002),Vector2(.020,0),Vector2(0,0)])
 	var goose := _part("Gooseneck",HARDWARE.PartKind.GOOSENECK,Vector3(0,MAST_BASE_Y+GOOSENECK_ABOVE_BASE,HULL.MAST_CENTER_Z),self)
 	gooseneck = goose
 	boom_pivot = Node3D.new()
 	boom_pivot.name = "BoomPivot"
 	boom_pivot.position = to_local(goose.rope_anchor_global())
 	add_child(boom_pivot)
-	boom = _tube("Boom",.0255,BOOM_LENGTH,Vector3(0,0,BOOM_LENGTH*.5),boom_pivot)
+	boom = _tube("Boom",.0255,BOOM_LENGTH-.036,Vector3(0,0,BOOM_LENGTH*.5),boom_pivot)
 	boom.rotation.x = PI*.5
-	var spigot := _tube("BoomSpigot",.006,.085,Vector3(0,0,.030),boom_pivot)
+	var spigot := _tube("BoomSpigot",.006,.065,Vector3(0,0,.027),boom_pivot)
 	spigot.rotation.x = PI*.5
-	# The front plug is an annulus, so the spigot enters an actual opening.
-	var plug := MeshInstance3D.new()
-	plug.name = "BoomFrontPlug"
-	var ring := TorusMesh.new()
-	ring.inner_radius = .0063
-	ring.outer_radius = .0255
-	ring.rings = 32
-	ring.ring_segments = 12
-	plug.mesh = ring
-	plug.rotation.x = PI*.5
-	plug.position.z = .004
-	var plastic := StandardMaterial3D.new()
-	plastic.albedo_color = Color("22282b")
-	plastic.roughness = .65
-	plug.material_override = plastic
-	boom_pivot.add_child(plug)
+	# The recessed mouth clears the moving hinge; the straight bore accepts
+	# the 12 mm spigot. Both mouldings finish inside the measured boom span.
+	# Keep end fittings under the barrel: its contact mesh collector walks
+	# this subtree, so the shorter alloy alone cannot leave either end untested.
+	_turned("BoomFrontPlug",boom,Vector3.DOWN*BOOM_LENGTH*.5,polymer,[
+		Vector2(.0064,.046),Vector2(.0064,.014),Vector2(.015,0),Vector2(.018,0),
+		Vector2(.022,.003),Vector2(.0258,.010),Vector2(.0258,.016),Vector2(.0255,.018)])
+	_turned("BoomAftPlug",boom,Vector3.UP*BOOM_LENGTH*.5,polymer,[
+		Vector2(.0255,-.018),Vector2(.0255,-.009),Vector2(.025,-.006),
+		Vector2(.023,-.002),Vector2(.0185,0),Vector2(0,0)])
 	# The block's neck already points up toward its attachment. Preserve the
 	# sheave datum while placing the neck at the underside of the boom.
 	forward_block = _boom_block("ForwardBoomBlock",Vector3(0,-.0605,BOOM_LENGTH-FORWARD_BLOCK_FROM_END))
@@ -215,18 +227,50 @@ func _tube(part_name: String, radius: float, length: float, location: Vector3, p
 	mesh.bottom_radius = radius
 	mesh.height = length
 	mesh.radial_segments = 32
-	if part_name=="Boom":
+	if part_name!="BoomSpigot":
 		mesh.cap_top = false
 		mesh.cap_bottom = false
 	value.mesh = mesh
 	var material := StandardMaterial3D.new()
-	material.albedo_color = Color("95999e")
-	material.metallic = .75
-	material.roughness = .35
+	material.albedo_color = Color("b2b8ba")
+	material.metallic = .72
+	material.roughness = .34
 	value.material_override = material
 	value.position = location
 	parent.add_child(value)
 	return value
+
+# Turn a radial/axial cross-section once at assembly, with smooth circumferential
+# highlights but crisp mould parting edges. Positive Y is the fitting axis.
+func _turned(part_name: String, parent: Node3D, origin: Vector3, finish: Material, profile: Array[Vector2]) -> MeshInstance3D:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for step in range(profile.size()-1):
+		var start := profile[step]
+		var end := profile[step+1]
+		var slope := (end-start).normalized()
+		for segment in 32:
+			var a := TAU*segment/32.0
+			var b := TAU*(segment+1)/32.0
+			var ra := Vector3(cos(a),0,sin(a))
+			var rb := Vector3(cos(b),0,sin(b))
+			var normals := [ra*slope.y-Vector3.UP*slope.x,rb*slope.y-Vector3.UP*slope.x]
+			var points := [ra*start.x+Vector3.UP*start.y,rb*start.x+Vector3.UP*start.y,
+				rb*end.x+Vector3.UP*end.y,ra*end.x+Vector3.UP*end.y]
+			var indices := [0,1,2,0,2,3]
+			if start.x==0: indices=[0,2,3]
+			elif end.x==0: indices=[0,1,2]
+			for index: int in indices:
+				surface.set_normal(normals[1 if index==1 or index==2 else 0])
+				surface.add_vertex(points[index])
+	surface.index()
+	var part := MeshInstance3D.new()
+	part.name=part_name
+	part.mesh=surface.commit()
+	part.material_override=finish
+	part.position=origin
+	parent.add_child(part)
+	return part
 
 func _anchor(part: MeshInstance3D, kind: StringName = &"sheave") -> Vector3:
 	return to_local(part.rope_anchor_global(kind))

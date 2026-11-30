@@ -31,7 +31,6 @@ func setup(value: Node3D) -> bool:
 	# Keep the old scene intact but inactive, including its unfinished maneuvers.
 	for child in boat.get_children():
 		if child==self or child is CollisionShape3D: continue
-		if child.name in ["Daggerboard","DaggerboardHead","DaggerboardHandle"]: continue
 		child.process_mode = Node.PROCESS_MODE_DISABLED
 		if child is Node3D: child.visible = false
 	deck = DECK.instantiate()
@@ -39,9 +38,8 @@ func setup(value: Node3D) -> bool:
 	deck.embedded_controls = true
 	add_child(deck)
 	if not deck.startup_ready or deck.complete_sheet==null or not deck.complete_sheet.configured: return false
-	# The preserved visible daggerboard and the current embedded rudder are
-	# different owners;never read the hidden legacy rudder assembly.
-	for foil: MeshInstance3D in [boat.get_node("Daggerboard"),deck.rudder.get_node("RudderBladePivot/RudderBlade")]:
+	# Only the visible deck assembly supplies the water reaction geometry.
+	for foil: MeshInstance3D in [deck.get_node("Centreboard"),deck.rudder.get_node("RudderBladePivot/RudderBlade")]:
 		var geometry := WET_FOIL.new()
 		geometry.setup(foil)
 		wet_foils.append({"foil":foil,"geometry":geometry})
@@ -161,12 +159,12 @@ func _crew_center_of_mass() -> Vector3:
 
 func advance_controls(delta: float, rudder_input: float, sheet_input: float) -> void:
 	if not valid: return
+	if not is_finite(delta) or delta<=0 or not is_finite(rudder_input) or not is_finite(sheet_input): return
+	var began := Time.get_ticks_usec()
 	var profile: Dictionary=profile_sample
 	if profile_enabled:
 		profile.phase=deck.tack.phase; profile.gybe=deck.tack.is_gybe(); profile.source=deck.tack.source_side
 	var marker := began
-	if not is_finite(delta) or delta<=0 or not is_finite(rudder_input) or not is_finite(sheet_input): return
-	var began := Time.get_ticks_usec()
 	var previous_boom: float=boat.sailing_state.boom_angle_radians
 	deck.rig_display.prepare(delta)
 	sailing_tack.observe_course()
@@ -186,19 +184,21 @@ func advance_controls(delta: float, rudder_input: float, sheet_input: float) -> 
 	if not busy and not is_zero_approx(hike_input):
 		deck.session.request_hike(deck.session.requested_hike+hike_input*delta*.5)
 	# Set the gaze target before the session's one combined pose sample.
-	if profile_enabled: profile.inputs_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	deck.look_yaw=look.x; deck.look_pitch=look.y
-	if profile_enabled: profile.session_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	if first_person and (not busy or manual_trim): deck.actor.look_pose.set_target(look.x,look.y)
+	if profile_enabled: profile.inputs_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	if not busy or manual_trim or deck.tack.phase in ["PREP","POST"]: deck.session.advance(delta)
+	if profile_enabled: profile.session_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	if busy and controls_focused:
+		sailing_tack.prepare_tick()
+		deck.tack.advance(delta)
 	if profile_enabled: profile.maneuver_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	if profile_enabled: profile.geometry_before=deck.tack.geometry_signature.duplicate()
-		sailing_tack.prepare_tick()
-	if profile_enabled: profile.preview_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
-		deck.tack.advance(delta)
 	deck._refresh_preview()
+	if profile_enabled: profile.preview_ms=(Time.get_ticks_usec()-marker)/1000.0; marker=Time.get_ticks_usec()
 	_publish_state()
+	if valid: boat.sailing_state.boom_angular_velocity=wrapf(boat.sailing_state.boom_angle_radians-previous_boom,-PI,PI)/delta
+	update_ms = (Time.get_ticks_usec()-began)/1000.0
 	if profile_enabled:
 		profile.publish_ms=(Time.get_ticks_usec()-marker)/1000.0
 		profile.bridge_ms=update_ms
@@ -208,8 +208,6 @@ func advance_controls(delta: float, rudder_input: float, sheet_input: float) -> 
 		profile.geometry_ms=deck.tack.geometry_ms if profile.geometry_changed else 0.0
 		profile.geometry=deck.tack.geometry_profile.duplicate() if profile.geometry_changed else {}
 		profile_tick.emit(profile)
-	if valid: boat.sailing_state.boom_angular_velocity=wrapf(boat.sailing_state.boom_angle_radians-previous_boom,-PI,PI)/delta
-	update_ms = (Time.get_ticks_usec()-began)/1000.0
 
 func guard_course() -> void:
 	# Read-only after the physical step. No hidden heading correction.

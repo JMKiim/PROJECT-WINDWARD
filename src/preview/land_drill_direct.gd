@@ -189,12 +189,17 @@ func _create_deck() -> void:
 	hull.inspection_mast_fit=true
 	hull.name="Hull"
 	add_child(hull)
+	preload("res://src/boat/hull_finish.gd").apply(hull)
 	ratchet=_hardware(HARDWARE.PartKind.DECK_RATCHET,HULL.RATCHET_ORIGIN,self,{"name":"RatchetBlock"})
 	var details := COCKPIT_DETAILS.new()
 	details.name="CockpitDetails"
 	add_child(details)
 	details.setup(hull,ratchet)
-	_hardware(HARDWARE.PartKind.DAGGERBOARD_CASE,Vector3(0,.058,-.155),self,{"name":"DaggerboardCase"})
+	var slot := _hardware(HARDWARE.PartKind.DAGGERBOARD_CASE,Vector3(0,.058,HULL.SLOT_CENTER_Z),self,{"name":"DaggerboardCase"})
+	var board := preload("res://src/boat/deck_centreboard.gd").new()
+	board.name="Centreboard"; board.position=Vector3(0,-.135,HULL.SLOT_CENTER_Z)
+	board.span=.950; board.root_chord=.341; board.tip_chord=.135; board.maximum_thickness=.033; board.aft_sweep=0
+	add_child(board); board.fit(hull,slot,details.bow_eye_passage)
 	for index in HARDWARE.DECK_LEAD_PREFIX_POINTS-1:
 		var line := MeshInstance3D.new()
 		var cylinder := CylinderMesh.new()

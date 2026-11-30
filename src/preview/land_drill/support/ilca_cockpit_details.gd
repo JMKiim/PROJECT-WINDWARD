@@ -21,8 +21,9 @@ var eye_centres := PackedVector3Array()
 var support_path := PackedVector3Array()
 var strap_loop := Vector3(0,.144,.888)
 var strap_lift := 0.0
+var bow_eye_passage := Vector3.ZERO
 var _strap_materials: Array[ShaderMaterial]=[]
-var _plastic := _material(Color("555d62"),.64)
+var _plastic := _material(Color("929a9c"),.46)
 var _rubber := _material(Color("25282a"),.87)
 var _steel := _material(Color("a2a9ad"),.27,.85)
 var _dark := _material(Color("121719"),.78)
@@ -78,13 +79,19 @@ func _build_rails() -> void:
 				var top := _wall_point(side,y+.012*taper,z)
 				var bottom := _wall_point(side,y-.012*taper,z)
 				var normal: Vector3 = hull._surface_normal(bottom.x,bottom.z,2)
-				var ring := PackedVector3Array([top,top+normal*.006,bottom+normal*.009,bottom])
+				# A radiused upper shoulder and a small undercut return visible
+				# below the five screws, rather than an uninterrupted square bar.
+				var ring := PackedVector3Array([top,top+normal*.003*taper,
+					top.lerp(bottom,.08)+normal*.006*taper,top.lerp(bottom,.24)+normal*.008*taper,
+					top.lerp(bottom,.77)+normal*.010*taper,top.lerp(bottom,.94)+normal*.009*taper,
+					bottom+normal*.006*taper,bottom])
+				var centre := top.lerp(bottom,.5)+normal*.004*taper
 				if not previous.is_empty():
-					for edge in 4:
-						var next := (edge+1)%4
-						_quad(surface,previous[edge],ring[edge],ring[next],previous[next],Vector3(-side,0,0) if edge==1 else (Vector3.UP if edge==0 else Vector3.DOWN))
-				if index==0: _quad(surface,ring[0],ring[1],ring[2],ring[3],Vector3.FORWARD)
-				if index==24: _quad(surface,ring[3],ring[2],ring[1],ring[0],Vector3.BACK)
+					for edge in ring.size():
+						var next := (edge+1)%ring.size()
+						_quad(surface,previous[edge],ring[edge],ring[next],previous[next],(ring[edge]+ring[next])*.5-centre)
+				if index==0 or index==24:
+					for edge in ring.size(): _triangle(surface,centre,ring[edge],ring[(edge+1)%ring.size()],Vector3.FORWARD if index==0 else Vector3.BACK)
 				previous = ring
 			_mesh(prefix+"GrabRail%d"%section,surface,_plastic)
 		for index in 5:
@@ -236,6 +243,7 @@ func _build_bow_eye() -> void:
 	# Replacement-guide fore-aft interval; this midpoint is not a mould survey.
 	var z := 2.123-3.905
 	var y: float = hull.deck_y_at(0,z)
+	bow_eye_passage=Vector3(0,y+.008,z)
 	var eye := PackedVector3Array()
 	for index in 25:
 		var a := PI*index/24.0
